@@ -1,6 +1,6 @@
 {
-  "title": "Gestion des Processus sous Linux",
-  "description": "Apprendre à gérer les processus et services sous Linux",
+  "title": "Administrer Linux par scripts bash : easytools — lab interactif",
+  "description": "Construire une mini-version d'easytools : données, aide générée, commutateurs",
   "details": {
     "intro": {
       "text": "intro.md",
@@ -8,17 +8,17 @@
     },
     "steps": [
       {
-        "title": "Surveillance des processus",
+        "title": "Étape 1 — Les données : tableaux associatifs",
         "text": "etape1/texte.md",
         "verify": "etape1/verification.sh"
       },
       {
-        "title": "Manipulation des processus",
+        "title": "Étape 2 — L'aide générée",
         "text": "etape2/texte.md",
         "verify": "etape2/verification.sh"
       },
       {
-        "title": "Gestion des services",
+        "title": "Étape 3 — Les commutateurs",
         "text": "etape3/texte.md",
         "verify": "etape3/verification.sh"
       }

@@ -1,0 +1,33 @@
+{
+  "title": "Routage et NAT sous Linux — lab interactif",
+  "description": "Activer le routage, écrire le service oneshot et poser un NAT MASQUERADE",
+  "details": {
+    "intro": {
+      "text": "intro.md",
+      "background": "setup.sh"
+    },
+    "steps": [
+      {
+        "title": "Étape 1 — Lire et activer le routage",
+        "text": "etape1/texte.md",
+        "verify": "etape1/verification.sh"
+      },
+      {
+        "title": "Étape 2 — Le service systemd d'ipforward-service",
+        "text": "etape2/texte.md",
+        "verify": "etape2/verification.sh"
+      },
+      {
+        "title": "Étape 3 — Le NAT MASQUERADE",
+        "text": "etape3/texte.md",
+        "verify": "etape3/verification.sh"
+      }
+    ],
+    "finish": {
+      "text": "finish.md"
+    }
+  },
+  "backend": {
+    "imageid": "ubuntu"
+  }
+}

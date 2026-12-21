@@ -1,0 +1,11 @@
+{
+  "title": "Réseau · cours easyformer",
+  "description": "Labs interactifs des cours easyformer, catégorie Réseau.",
+  "items": [
+    {
+      "path": "routage-nat-linux",
+      "title": "Routage et NAT sous Linux — lab interactif",
+      "description": "Activer le routage, écrire le service oneshot et poser un NAT MASQUERADE"
+    }
+  ]
+}

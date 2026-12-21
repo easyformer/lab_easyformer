@@ -1,3 +1,7 @@
+![easyformer](./assets/easyformer_icone_trs_md.png)
+
+**easyformer · Gestion des processus sous Linux**
+
 # Gestion des Processus Linux
 
 Dans ce scénario pratique, vous allez apprendre à :
