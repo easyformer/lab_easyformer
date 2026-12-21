@@ -1,0 +1,16 @@
+{
+  "title": "Système · cours easyformer",
+  "description": "Labs interactifs des cours easyformer, catégorie Système.",
+  "items": [
+    {
+      "path": "easytools-bash",
+      "title": "Administrer Linux par scripts bash : easytools — lab interactif",
+      "description": "Construire une mini-version d'easytools : données, aide générée, commutateurs"
+    },
+    {
+      "path": "gestion-processus-linux",
+      "title": "Gestion des processus sous Linux",
+      "description": "Apprendre à gérer les processus et services sous Linux"
+    }
+  ]
+}
