@@ -19,9 +19,11 @@
   },
   "homepage": "https://github.com/easyformer/lab_easyformer#readme",
   "dependencies": {
+    "dompurify": "3.5.2",
     "highlight.js": "^11.9.0",
+    "jszip": "3.10.2",
     "marked": "^12.0.0",
-    "octokit": "^3.1.2"
+    "octokit": "3.2.2"
   },
   "devDependencies": {
     "@types/marked": "^6.0.0",

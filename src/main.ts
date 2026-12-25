@@ -1,18 +1,26 @@
 import { marked } from 'marked';
-import hljs from 'highlight.js';
-import { Octokit } from '@octokit/rest';
+import { Octokit } from 'octokit';
+import DOMPurify from 'dompurify';
+import JSZip from 'jszip';
 import 'highlight.js/styles/github.css';
 import './style.css';
 // Import the new types (but we won't use them extensively yet)
 import { IndexJson, LabFiles, LabStepFile } from './types'; // Ensure types are imported
 
+// Échappe toute donnée dérivée d'un lab (nom de fichier, titre, auteur…) avant
+// interpolation dans un gabarit HTML : un contenu piégé ne doit jamais s'exécuter (EAS-319, relecture Nadia).
+const escapeHtml = (value: unknown): string =>
+    String(value).replace(/[&<>"']/g, c => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string
+    ));
+
 // --- Initialization ---
-const initOctokit = () => {
-    const token = import.meta.env.VITE_GITHUB_TOKEN;
-    if (!token) {
-        console.error('GitHub token not found in environment variables');
-        return null;
-    }
+// EAS-319 : plus aucun jeton compile dans le JS public. Le jeton GitHub est saisi
+// a l'execution par l'utilisateur, garde dans sessionStorage (duree de vie = session
+// de l'onglet) et envoye uniquement a l'API GitHub.
+const TOKEN_STORAGE_KEY = 'githubToken';
+
+const initOctokit = (token: string) => {
     return new Octokit({ auth: token });
 };
 
@@ -47,18 +55,7 @@ interface LabSubmission {
     files: Array<[string, FileData]>;
 }
 
-// Initialize Octokit instance
-octokit = initOctokit();
-if (!octokit) {
-    console.error('Failed to initialize GitHub client. Please check your token configuration.');
-}
-
-// Add JSZip type declaration to fix TypeScript errors
-declare global {
-    interface Window {
-        JSZip: any;
-    }
-}
+// Initialize Octokit instance (lazily, on first deployment)
 
 // --- DOM Elements ---
 const markdownInput = document.getElementById('markdownInput') as HTMLTextAreaElement;
@@ -120,59 +117,6 @@ function saveToStorage() {
     if (currentFile) {
         localStorage.setItem('currentFile', currentFile);
     }
-}
-
-function initializeFiles() {
-    loadFromStorage();
-    if (files.size === 0) {
-        // Add default files
-        const defaultFiles = [
-            {
-                name: 'intro.md',
-                content: '# Introduction\n\nBienvenue dans ce lab!\n\nExemples de balises KillerCoda:\n\n`ls -la`{{exec}}\n\n`echo "Texte copiable"`{{copy}}',
-                isDirectory: false,
-                path: 'intro.md'
-            },
-            {
-                name: 'step1',
-                content: '',
-                isDirectory: true,
-                path: 'step1'
-            },
-            {
-                name: 'text.md',
-                content: '# Étape 1\n\nCréez un nouveau fichier vide appelé my-new-file dans votre répertoire personnel\n\nSolution:\n\nAssurez-vous d\'abord d\'être dans votre répertoire personnel avec\n\n`cd ~`{{exec}}\n\nVous pouvez lister le répertoire actuel avec\n\n`pwd`{{exec}}\n\nMaintenant créez le fichier\n\n`touch my-new-file`{{exec}}',
-                isDirectory: false,
-                path: 'step1/text.md'
-            },
-            {
-                name: 'verify.sh',
-                content: '#!/bin/bash\n\nstat /root/my-new-file',
-                isDirectory: false,
-                path: 'step1/verify.sh'
-            },
-            {
-                name: 'index.json',
-                content: '{\n  "title": "Introduction aux Fichiers Linux",\n  "description": "Apprenons quelques commandes de base pour travailler avec les fichiers sur un système Linux",\n  "details": {\n    "intro": {\n      "text": "intro.md",\n      "background": "setup.sh"\n    },\n    "steps": [\n      {\n        "title": "Créer un fichier vide",\n        "text": "step1/text.md",\n        "verify": "step1/verify.sh"\n      }\n    ],\n    "finish": {\n      "text": "finish.md"\n    }\n  },\n  "backend": {\n    "imageid": "ubuntu"\n  }\n}',
-                isDirectory: false,
-                path: 'index.json'
-            }
-        ];
-
-        defaultFiles.forEach(file => {
-            files.set(file.path, file);
-        });
-        saveToStorage();
-    }
-    updateFileList();
-    if (currentFile) {
-        loadFile(currentFile);
-    } else {
-        loadFile('intro.md');
-    }
-    
-    // Initialize layout
-    setupSplitters();
 }
 
 // TreeNode type definition
@@ -251,13 +195,16 @@ function updateFileList() {
             
             itemDiv.innerHTML = `
                 <div class="file-content">
-                    ${hasChildren ? 
-                        `<span class="folder-toggle">${child.isExpanded ? '▼' : '▶'}</span>` : 
+                    ${hasChildren ?
+                        `<span class="folder-toggle">${child.isExpanded ? '▼' : '▶'}</span>` :
                         '<span class="folder-toggle-placeholder"></span>'}
                     <span class="file-icon">${child.isDirectory ? '📁' : '📄'}</span>
-                    <span class="file-name">${child.name}</span>
+                    <span class="file-name"></span>
                 </div>
             `;
+            // Le nom vient du lab : injection par textContent, jamais par gabarit HTML
+            const nameSpan = itemDiv.querySelector('.file-name');
+            if (nameSpan) nameSpan.textContent = child.name;
             
             // Add toggle functionality for folders
             if (hasChildren) {
@@ -635,8 +582,10 @@ async function updatePreview() {
         
         // Process KillerCoda specific tags
         htmlContent = processMarkdown(htmlContent);
-        
-        markdownPreview.innerHTML = htmlContent;
+
+        // Le contenu d'un lab (Markdown collé) ne doit jamais exécuter de code dans la page :
+        // filtrage systématique avant injection (EAS-319, relecture Nadia).
+        markdownPreview.innerHTML = DOMPurify.sanitize(htmlContent);
     }
 
     // Save current file content
@@ -861,61 +810,39 @@ window.addEventListener('resize', () => {
 });
 
 // --- Download Function ---
-function downloadFilesAsZip() {
-    // Create a promise-based solution using script loading
-    const loadJSZip = () => {
-        return new Promise<void>((resolve, reject) => {
-            // Check if JSZip is already loaded
-            if (window.JSZip) {
-                resolve();
-                return;
+async function downloadFilesAsZip() {
+    // JSZip vient des dépendances npm (aucun script tiers chargé dans la page qui détient le jeton,
+    // ce que la CSP script-src 'self' exige — EAS-319, relecture Nadia)
+    try {
+        // Create new zip instance
+        const zip = new JSZip();
+
+        // Add all files to zip
+        Array.from(files.entries()).forEach(([path, file]) => {
+            if (!file.isDirectory) {
+                zip.file(path, file.content);
+            } else {
+                // Create empty folder
+                zip.folder(path);
             }
-            
-            // Create script element to load JSZip
-            const script = document.createElement('script');
-            script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
-            script.onload = () => resolve();
-            script.onerror = () => reject(new Error('Failed to load JSZip'));
-            document.head.appendChild(script);
         });
-    };
-    
-    loadJSZip()
-        .then(async () => {
-            // Create new zip instance
-            const zip = new window.JSZip();
-            
-            // Add all files to zip
-            Array.from(files.entries()).forEach(([path, file]) => {
-                if (!file.isDirectory) {
-                    zip.file(path, file.content);
-                } else {
-                    // Create empty folder
-                    zip.folder(path);
-                }
-            });
-            
-            try {
-                // Generate zip
-                const blob = await zip.generateAsync({ type: 'blob' });
-                
-                // Create download link
-                const a = document.createElement('a');
-                a.href = URL.createObjectURL(blob);
-                a.download = 'lab_files.zip';
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-            } catch (err) {
-                console.error('Error creating zip file:', err);
-                alert('Une erreur est survenue lors de la création du fichier ZIP.');
-            }
-        })
-        .catch(err => {
-            console.error('Error loading JSZip:', err);
-            alert('Impossible de charger JSZip pour la création du fichier ZIP.');
-        });
+
+        // Generate zip
+        const blob = await zip.generateAsync({ type: 'blob' });
+
+        // Create download link
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'lab_files.zip';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+    } catch (err) {
+        console.error('Error creating zip file:', err);
+        alert('Une erreur est survenue lors de la création du fichier ZIP.');
+    }
 }
+
 
 // Function to download a single file
 async function downloadFile(path: string) {
@@ -924,7 +851,7 @@ async function downloadFile(path: string) {
     
     if (file.isDirectory) {
         // If it's a directory, create a zip with its contents
-        const zip = new window.JSZip();
+        const zip = new JSZip();
         
         // Add all files in this directory
         Array.from(files.entries())
@@ -961,20 +888,75 @@ async function downloadFile(path: string) {
 }
 
 // --- Deployment ---
-async function deployToPreprod() {
-    // Ensure Octokit is initialized with valid token
-    if (!octokit) {
-        const token = import.meta.env.VITE_GITHUB_TOKEN;
-        if (!token) {
-            alert('GitHub token not found. Please check your .env file');
-            return;
-        }
-        octokit = initOctokit();
-        if (!octokit) {
-            alert('Failed to initialize GitHub client. Please check your token configuration.');
-            return;
-        }
+async function ensureOctokit(): Promise<boolean> {
+    if (octokit) return true;
+    const stored = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (stored) {
+        octokit = initOctokit(stored);
+        return true;
     }
+    const token = await promptGithubToken();
+    if (!token) return false;
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    octokit = initOctokit(token);
+    return true;
+}
+
+/**
+ * Demande le jeton GitHub a l'execution (plus rien au build).
+ * Le jeton est garde dans sessionStorage : il disparait a la fermeture
+ * de l'onglet et n'est jamais ecrit dans localStorage.
+ */
+function promptGithubToken(): Promise<string | null> {
+    return new Promise(resolve => {
+        const dialog = document.createElement('div');
+        dialog.className = 'lab-name-dialog';
+        dialog.innerHTML = `
+            <div class="dialog-content">
+                <h2>Jeton GitHub requis</h2>
+                <p>Saisissez un jeton a portee fine, limite au depot <code>easyformer/lab_easyformer</code>.<br>
+                Il est conserve pour la session du navigateur uniquement et n'est envoye qu'a l'API GitHub.</p>
+
+                <label for="githubTokenInput">Jeton GitHub</label>
+                <input type="password" id="githubTokenInput" placeholder="github_pat_…" autocomplete="off">
+
+                <div class="dialog-buttons">
+                    <button id="cancelTokenBtn">Annuler</button>
+                    <button id="submitTokenBtn">Valider</button>
+                </div>
+            </div>
+        `;
+
+        document.body.appendChild(dialog);
+
+        const tokenInput = dialog.querySelector('#githubTokenInput') as HTMLInputElement;
+        tokenInput.focus();
+
+        const cleanup = (result: string | null) => {
+            document.body.removeChild(dialog);
+            resolve(result);
+        };
+
+        dialog.querySelector('#cancelTokenBtn')!.addEventListener('click', () => cleanup(null));
+        dialog.querySelector('#submitTokenBtn')!.addEventListener('click', () => {
+            const value = tokenInput.value.trim();
+            if (!value) {
+                alert('Le jeton ne peut pas être vide.');
+                return;
+            }
+            cleanup(value);
+        });
+        tokenInput.addEventListener('keydown', event => {
+            if (event.key === 'Enter') {
+                (dialog.querySelector('#submitTokenBtn') as HTMLButtonElement).click();
+            }
+        });
+    });
+}
+
+async function deployToPreprod() {
+    // Ensure Octokit is initialized with a token entered at runtime
+    if (!(await ensureOctokit())) return;
 
     // Create and show a dialog for lab name and author
     const deployInfo = await promptLabInfo();
@@ -1070,7 +1052,15 @@ async function deployToPreprod() {
         saveAsSubmission(labName, authorName);
     } catch (error) {
         console.error('Échec du déploiement:', error);
-        alert('Échec du déploiement. Vérifiez la console pour plus de détails.');
+        const status = (error as { status?: number })?.status;
+        if (status === 401 || status === 403) {
+            // Jeton absent, refuse ou insuffisant : on l'oublie pour redemander a la prochaine tentative
+            sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+            octokit = null;
+            alert('Jeton GitHub refusé ou insuffisant. Réessayez avec un jeton limité au dépôt lab_easyformer.');
+        } else {
+            alert('Échec du déploiement. Vérifiez la console pour plus de détails.');
+        }
     } finally {
         deployBtn.disabled = false;
         deployBtn.textContent = 'Envoyer';
@@ -1131,11 +1121,14 @@ function promptLabInfo(): Promise<{labName: string, authorName: string} | null> 
             resolve(null);
         });
         
-        // Handle Enter key
-        dialog.addEventListener('keyup', (e) => {
+        // Handle Enter / Escape — sur keydown : un keyup validerait la fenêtre suivante
+        // avec la frappe Entrée qui a fermé la fenêtre précédente (EAS-319, relecture Nadia)
+        dialog.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
+                e.preventDefault();
                 submitBtn.click();
             } else if (e.key === 'Escape') {
+                e.preventDefault();
                 cancelBtn.click();
             }
         });
@@ -1175,7 +1168,7 @@ by ${authorName}
     }
     
     // Update current file in editor if it's a markdown file
-    if (currentFile && currentFile.toLowerCase().endswith('.md') && markdownInput) {
+    if (currentFile && currentFile.toLowerCase().endsWith('.md') && markdownInput) {
         markdownInput.value = files.get(currentFile)?.content || '';
         await updatePreview();
     }
@@ -1269,9 +1262,9 @@ function showRevisionHistory() {
                         <input type="checkbox" class="revision-checkbox" data-id="${submission.id}">
                     </div>
                     <div class="revision-item-info">
-                        <div class="revision-item-title">${submission.labName}</div>
+                        <div class="revision-item-title">${escapeHtml(submission.labName)}</div>
                         <div class="revision-item-details">
-                            Par: ${submission.authorName || 'Anonyme'} | ${formattedDate}
+                            Par: ${escapeHtml(submission.authorName || 'Anonyme')} | ${escapeHtml(formattedDate)}
                         </div>
                     </div>
                     <div class="revision-item-actions">
@@ -1382,16 +1375,20 @@ async function showDeploymentFileSelection(_labName: string, _authorName: string
     const fileList = dialog.querySelector('.file-list');
     if (fileList) {
         Array.from(files.entries())
-            .filter(([path, file]) => !file.isDirectory)
-            .forEach(([path, file]) => {
+            .filter(([, file]) => !file.isDirectory)
+            .forEach(([path]) => {
                 const item = document.createElement('div');
                 item.className = 'file-selection-item';
-                item.innerHTML = `
-                    <label>
-                        <input type="checkbox" data-path="${path}">
-                        <span>${path}</span>
-                    </label>
-                `;
+                // Le chemin vient du lab : injection par DOM, jamais par gabarit HTML
+                const label = document.createElement('label');
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.setAttribute('data-path', path);
+                const span = document.createElement('span');
+                span.textContent = path;
+                label.appendChild(checkbox);
+                label.appendChild(span);
+                item.appendChild(label);
                 fileList.appendChild(item);
             });
     }
@@ -1536,10 +1533,8 @@ function scanLabFiles(): LabFiles {
 
     for (const [path, fileData] of files.entries()) {
         const relativePath = path.startsWith(potentialLabRoot) ? path.substring(potentialLabRoot.length) : path;
-        const lowerRelativePath = relativePath.toLowerCase();
         const parts = relativePath.split('/');
         const fileName = parts[parts.length - 1].toLowerCase();
-        const dirName = parts.length > 1 ? parts[parts.length - 2] : ''; // Immediate parent folder name
 
         // Check for root-level files (relative to potential lab root)
         if (!fileData.isDirectory && parts.length === 1) {
@@ -1629,11 +1624,11 @@ function showIndexJsonGenerator() {
                 <form id="indexJsonForm">
                     <div class="form-group">
                         <label for="labTitle">Lab Title:</label>
-                        <input type="text" id="labTitle" value="${existingConfig.title || ''}" required>
+                        <input type="text" id="labTitle" value="${escapeHtml(existingConfig.title || '')}" required>
                     </div>
                     <div class="form-group">
                         <label for="labDescription">Description:</label>
-                        <textarea id="labDescription" rows="3" required>${existingConfig.description || ''}</textarea>
+                        <textarea id="labDescription" rows="3" required>${escapeHtml(existingConfig.description || '')}</textarea>
                     </div>
 
                     ${generateIntroSectionHtml(labFiles, existingConfig)}
@@ -1668,14 +1663,14 @@ function generateIntroSectionHtml(labFiles: LabFiles, config: Partial<IndexJson>
                 <div class="sub-group">
                     <label>
                         <input type="checkbox" id="useIntro" ${introChecked ? 'checked' : ''}>
-                        Use Intro File: <code>${labFiles.introFile}</code>
+                        Use Intro File: <code>${escapeHtml(labFiles.introFile)}</code>
                     </label>
                 </div>` : '<p>No intro.md found.</p>'}
             ${labFiles.setupFile ? `
                 <div class="sub-group">
                     <label>
                         <input type="checkbox" id="useSetup" ${setupChecked ? 'checked' : ''}>
-                        Use Setup Script: <code>${labFiles.setupFile}</code> (as background)
+                        Use Setup Script: <code>${escapeHtml(labFiles.setupFile)}</code> (as background)
                     </label>
                 </div>` : '<p>No setup.sh found.</p>'}
         </fieldset>
@@ -1697,16 +1692,16 @@ function generateStepsSectionHtml(labFiles: LabFiles, config: Partial<IndexJson>
                 const verifyChecked = !!existingStep?.verify;
                 return `
                     <div class="step-group" data-step-index="${index}">
-                        <h4>Step ${index + 1} (Folder: <code>${step.folder}</code>)</h4>
+                        <h4>Step ${index + 1} (Folder: <code>${escapeHtml(step.folder)}</code>)</h4>
                         <div class="sub-group">
                             <label for="stepTitle${index}">Step Title:</label>
-                            <input type="text" id="stepTitle${index}" value="${title}" required>
+                            <input type="text" id="stepTitle${index}" value="${escapeHtml(title)}" required>
                         </div>
                         ${step.textFile ? `
                             <div class="sub-group">
                                 <label>
                                     <input type="checkbox" id="stepText${index}" ${textChecked ? 'checked' : ''}>
-                                    Use Text File: <code>${step.textFile}</code>
+                                    Use Text File: <code>${escapeHtml(step.textFile)}</code>
                                 </label>
                             </div>
                         ` : '<p>No text.md/texte.md found.</p>'}
@@ -1714,7 +1709,7 @@ function generateStepsSectionHtml(labFiles: LabFiles, config: Partial<IndexJson>
                             <div class="sub-group">
                                 <label>
                                     <input type="checkbox" id="stepVerify${index}" ${verifyChecked ? 'checked' : ''}>
-                                    Use Verify Script: <code>${step.verifyFile}</code>
+                                    Use Verify Script: <code>${escapeHtml(step.verifyFile)}</code>
                                 </label>
                             </div>
                         ` : '<p>No verify.sh/verification.sh found.</p>'}
@@ -1734,7 +1729,7 @@ function generateFinishSectionHtml(labFiles: LabFiles, config: Partial<IndexJson
                 <div class="sub-group">
                     <label>
                         <input type="checkbox" id="useFinish" ${finishChecked ? 'checked' : ''}>
-                        Use Finish File: <code>${labFiles.finishFile}</code>
+                        Use Finish File: <code>${escapeHtml(labFiles.finishFile)}</code>
                     </label>
                 </div>
             ` : '<p>No finish.md found.</p>'}
@@ -1861,7 +1856,10 @@ function initializeApp() {
         loadFile(lastFile);
     } else if (files.size > 0) {
         // Load the first file if no last file is stored
-        loadFile(files.keys().next().value);
+        const firstFile = files.keys().next().value;
+        if (firstFile) {
+            loadFile(firstFile);
+        }
     }
 }
 
