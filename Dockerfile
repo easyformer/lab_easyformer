@@ -7,7 +7,10 @@ WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
-# Garde-fou : echoue si une variable VITE_* est definie au build
+# Garde-fou PARTIEL : n'attrape que les variables d'environnement du build, pas
+# les --build-arg. La protection réelle est que plus aucun code ne lit VITE_*
+# (aucune trace de la valeur dans dist/, cf. PR EAS-319) ; la CSP script-src 'self'
+# est la seconde barrière.
 RUN if env | grep -q '^VITE_'; then echo 'ERREUR : variable VITE_* au build refusee' >&2; exit 1; fi
 RUN npm run build
 
