@@ -1,6 +1,5 @@
 import { marked } from 'marked';
-import hljs from 'highlight.js';
-import { Octokit } from '@octokit/rest';
+import { Octokit } from 'octokit';
 import 'highlight.js/styles/github.css';
 import './style.css';
 // Import the new types (but we won't use them extensively yet)
@@ -120,59 +119,6 @@ function saveToStorage() {
     if (currentFile) {
         localStorage.setItem('currentFile', currentFile);
     }
-}
-
-function initializeFiles() {
-    loadFromStorage();
-    if (files.size === 0) {
-        // Add default files
-        const defaultFiles = [
-            {
-                name: 'intro.md',
-                content: '# Introduction\n\nBienvenue dans ce lab!\n\nExemples de balises KillerCoda:\n\n`ls -la`{{exec}}\n\n`echo "Texte copiable"`{{copy}}',
-                isDirectory: false,
-                path: 'intro.md'
-            },
-            {
-                name: 'step1',
-                content: '',
-                isDirectory: true,
-                path: 'step1'
-            },
-            {
-                name: 'text.md',
-                content: '# Étape 1\n\nCréez un nouveau fichier vide appelé my-new-file dans votre répertoire personnel\n\nSolution:\n\nAssurez-vous d\'abord d\'être dans votre répertoire personnel avec\n\n`cd ~`{{exec}}\n\nVous pouvez lister le répertoire actuel avec\n\n`pwd`{{exec}}\n\nMaintenant créez le fichier\n\n`touch my-new-file`{{exec}}',
-                isDirectory: false,
-                path: 'step1/text.md'
-            },
-            {
-                name: 'verify.sh',
-                content: '#!/bin/bash\n\nstat /root/my-new-file',
-                isDirectory: false,
-                path: 'step1/verify.sh'
-            },
-            {
-                name: 'index.json',
-                content: '{\n  "title": "Introduction aux Fichiers Linux",\n  "description": "Apprenons quelques commandes de base pour travailler avec les fichiers sur un système Linux",\n  "details": {\n    "intro": {\n      "text": "intro.md",\n      "background": "setup.sh"\n    },\n    "steps": [\n      {\n        "title": "Créer un fichier vide",\n        "text": "step1/text.md",\n        "verify": "step1/verify.sh"\n      }\n    ],\n    "finish": {\n      "text": "finish.md"\n    }\n  },\n  "backend": {\n    "imageid": "ubuntu"\n  }\n}',
-                isDirectory: false,
-                path: 'index.json'
-            }
-        ];
-
-        defaultFiles.forEach(file => {
-            files.set(file.path, file);
-        });
-        saveToStorage();
-    }
-    updateFileList();
-    if (currentFile) {
-        loadFile(currentFile);
-    } else {
-        loadFile('intro.md');
-    }
-    
-    // Initialize layout
-    setupSplitters();
 }
 
 // TreeNode type definition
@@ -1175,7 +1121,7 @@ by ${authorName}
     }
     
     // Update current file in editor if it's a markdown file
-    if (currentFile && currentFile.toLowerCase().endswith('.md') && markdownInput) {
+    if (currentFile && currentFile.toLowerCase().endsWith('.md') && markdownInput) {
         markdownInput.value = files.get(currentFile)?.content || '';
         await updatePreview();
     }
@@ -1382,8 +1328,8 @@ async function showDeploymentFileSelection(_labName: string, _authorName: string
     const fileList = dialog.querySelector('.file-list');
     if (fileList) {
         Array.from(files.entries())
-            .filter(([path, file]) => !file.isDirectory)
-            .forEach(([path, file]) => {
+            .filter(([, file]) => !file.isDirectory)
+            .forEach(([path]) => {
                 const item = document.createElement('div');
                 item.className = 'file-selection-item';
                 item.innerHTML = `
@@ -1536,10 +1482,8 @@ function scanLabFiles(): LabFiles {
 
     for (const [path, fileData] of files.entries()) {
         const relativePath = path.startsWith(potentialLabRoot) ? path.substring(potentialLabRoot.length) : path;
-        const lowerRelativePath = relativePath.toLowerCase();
         const parts = relativePath.split('/');
         const fileName = parts[parts.length - 1].toLowerCase();
-        const dirName = parts.length > 1 ? parts[parts.length - 2] : ''; // Immediate parent folder name
 
         // Check for root-level files (relative to potential lab root)
         if (!fileData.isDirectory && parts.length === 1) {
@@ -1861,7 +1805,10 @@ function initializeApp() {
         loadFile(lastFile);
     } else if (files.size > 0) {
         // Load the first file if no last file is stored
-        loadFile(files.keys().next().value);
+        const firstFile = files.keys().next().value;
+        if (firstFile) {
+            loadFile(firstFile);
+        }
     }
 }
 
