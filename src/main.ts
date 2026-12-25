@@ -6,12 +6,12 @@ import './style.css';
 import { IndexJson, LabFiles, LabStepFile } from './types'; // Ensure types are imported
 
 // --- Initialization ---
-const initOctokit = () => {
-    const token = import.meta.env.VITE_GITHUB_TOKEN;
-    if (!token) {
-        console.error('GitHub token not found in environment variables');
-        return null;
-    }
+// EAS-319 : plus aucun jeton compile dans le JS public. Le jeton GitHub est saisi
+// a l'execution par l'utilisateur, garde dans sessionStorage (duree de vie = session
+// de l'onglet) et envoye uniquement a l'API GitHub.
+const TOKEN_STORAGE_KEY = 'githubToken';
+
+const initOctokit = (token: string) => {
     return new Octokit({ auth: token });
 };
 
@@ -46,11 +46,7 @@ interface LabSubmission {
     files: Array<[string, FileData]>;
 }
 
-// Initialize Octokit instance
-octokit = initOctokit();
-if (!octokit) {
-    console.error('Failed to initialize GitHub client. Please check your token configuration.');
-}
+// Initialize Octokit instance (lazily, on first deployment)
 
 // Add JSZip type declaration to fix TypeScript errors
 declare global {
@@ -907,20 +903,75 @@ async function downloadFile(path: string) {
 }
 
 // --- Deployment ---
-async function deployToPreprod() {
-    // Ensure Octokit is initialized with valid token
-    if (!octokit) {
-        const token = import.meta.env.VITE_GITHUB_TOKEN;
-        if (!token) {
-            alert('GitHub token not found. Please check your .env file');
-            return;
-        }
-        octokit = initOctokit();
-        if (!octokit) {
-            alert('Failed to initialize GitHub client. Please check your token configuration.');
-            return;
-        }
+async function ensureOctokit(): Promise<boolean> {
+    if (octokit) return true;
+    const stored = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (stored) {
+        octokit = initOctokit(stored);
+        return true;
     }
+    const token = await promptGithubToken();
+    if (!token) return false;
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    octokit = initOctokit(token);
+    return true;
+}
+
+/**
+ * Demande le jeton GitHub a l'execution (plus rien au build).
+ * Le jeton est garde dans sessionStorage : il disparait a la fermeture
+ * de l'onglet et n'est jamais ecrit dans localStorage.
+ */
+function promptGithubToken(): Promise<string | null> {
+    return new Promise(resolve => {
+        const dialog = document.createElement('div');
+        dialog.className = 'lab-name-dialog';
+        dialog.innerHTML = `
+            <div class="dialog-content">
+                <h2>Jeton GitHub requis</h2>
+                <p>Saisissez un jeton a portee fine, limite au depot <code>easyformer/lab_easyformer</code>.<br>
+                Il est conserve pour la session du navigateur uniquement et n'est envoye qu'a l'API GitHub.</p>
+
+                <label for="githubTokenInput">Jeton GitHub</label>
+                <input type="password" id="githubTokenInput" placeholder="github_pat_…" autocomplete="off">
+
+                <div class="dialog-buttons">
+                    <button id="cancelTokenBtn">Annuler</button>
+                    <button id="submitTokenBtn">Valider</button>
+                </div>
+            </div>
+        `;
+
+        document.body.appendChild(dialog);
+
+        const tokenInput = dialog.querySelector('#githubTokenInput') as HTMLInputElement;
+        tokenInput.focus();
+
+        const cleanup = (result: string | null) => {
+            document.body.removeChild(dialog);
+            resolve(result);
+        };
+
+        dialog.querySelector('#cancelTokenBtn')!.addEventListener('click', () => cleanup(null));
+        dialog.querySelector('#submitTokenBtn')!.addEventListener('click', () => {
+            const value = tokenInput.value.trim();
+            if (!value) {
+                alert('Le jeton ne peut pas être vide.');
+                return;
+            }
+            cleanup(value);
+        });
+        tokenInput.addEventListener('keydown', event => {
+            if (event.key === 'Enter') {
+                (dialog.querySelector('#submitTokenBtn') as HTMLButtonElement).click();
+            }
+        });
+    });
+}
+
+async function deployToPreprod() {
+    // Ensure Octokit is initialized with a token entered at runtime
+    if (!(await ensureOctokit())) return;
 
     // Create and show a dialog for lab name and author
     const deployInfo = await promptLabInfo();
@@ -1016,7 +1067,15 @@ async function deployToPreprod() {
         saveAsSubmission(labName, authorName);
     } catch (error) {
         console.error('Échec du déploiement:', error);
-        alert('Échec du déploiement. Vérifiez la console pour plus de détails.');
+        const status = (error as { status?: number })?.status;
+        if (status === 401 || status === 403) {
+            // Jeton absent, refuse ou insuffisant : on l'oublie pour redemander a la prochaine tentative
+            sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+            octokit = null;
+            alert('Jeton GitHub refusé ou insuffisant. Réessayez avec un jeton limité au dépôt lab_easyformer.');
+        } else {
+            alert('Échec du déploiement. Vérifiez la console pour plus de détails.');
+        }
     } finally {
         deployBtn.disabled = false;
         deployBtn.textContent = 'Envoyer';
